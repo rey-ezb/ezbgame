@@ -7,6 +7,7 @@ const PLAYER_RADIUS = 15;
 const SNAKE_RADIUS = 20;
 const PLAYER_SPEED = 300;
 const SPEED_BOOST_MULTIPLIER = 1.6;
+const GRID_SIZE = 50;
 const UI_STATE_INTERVAL_MS = 33;
 const MAX_FRAME_TIME_MS = 50;
 const PLAYER_SMOOTHING = 12;
@@ -61,8 +62,44 @@ const clampToArena = (position: Vec2): Vec2 => ({
   y: Math.max(PLAYER_RADIUS, Math.min(MAP_HEIGHT - PLAYER_RADIUS, position.y)),
 });
 
+const createArenaCanvas = (): HTMLCanvasElement => {
+  const arenaCanvas = document.createElement('canvas');
+  arenaCanvas.width = MAP_WIDTH;
+  arenaCanvas.height = MAP_HEIGHT;
+
+  const arenaContext = arenaCanvas.getContext('2d');
+  if (!arenaContext) {
+    return arenaCanvas;
+  }
+
+  arenaContext.fillStyle = '#f0f0f0';
+  arenaContext.fillRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+
+  arenaContext.strokeStyle = '#e0e0e0';
+  arenaContext.lineWidth = 1;
+  for (let x = 0; x <= MAP_WIDTH; x += GRID_SIZE) {
+    arenaContext.beginPath();
+    arenaContext.moveTo(x, 0);
+    arenaContext.lineTo(x, MAP_HEIGHT);
+    arenaContext.stroke();
+  }
+  for (let y = 0; y <= MAP_HEIGHT; y += GRID_SIZE) {
+    arenaContext.beginPath();
+    arenaContext.moveTo(0, y);
+    arenaContext.lineTo(MAP_WIDTH, y);
+    arenaContext.stroke();
+  }
+
+  arenaContext.strokeStyle = '#333';
+  arenaContext.lineWidth = 4;
+  arenaContext.strokeRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+
+  return arenaCanvas;
+};
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasContextRef = useRef<CanvasRenderingContext2D | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const keysRef = useRef<{ [key: string]: boolean }>({});
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -85,11 +122,17 @@ export default function App() {
   const predictedSelfRef = useRef<Vec2 | null>(null);
   const smoothedPlayersRef = useRef<Record<string, Vec2>>({});
   const smoothedSnakeRef = useRef<Vec2[]>([]);
+  const arenaCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastSentInputRef = useRef<Vec2>({ x: 0, y: 0 });
 
   useEffect(() => {
     const img = new Image();
     img.src = '/head.png';
     img.onload = () => setHeadImage(img);
+  }, []);
+
+  useEffect(() => {
+    arenaCanvasRef.current = createArenaCanvas();
   }, []);
 
   const joinedRef = useRef(joined);
@@ -237,6 +280,11 @@ export default function App() {
       if (keysRef.current['ArrowRight'] || keysRef.current['d'] || keysRef.current['D']) vx += 1;
 
       localInputRef.current = { x: vx, y: vy };
+      if (lastSentInputRef.current.x === vx && lastSentInputRef.current.y === vy) {
+        return;
+      }
+
+      lastSentInputRef.current = { x: vx, y: vy };
       socket.emit('input', { vx, vy });
     };
 
@@ -258,6 +306,7 @@ export default function App() {
       window.removeEventListener('keyup', handleKeyUp);
       keysRef.current = {};
       localInputRef.current = { x: 0, y: 0 };
+      lastSentInputRef.current = { x: 0, y: 0 };
       socket.emit('input', { vx: 0, vy: 0 });
     };
   }, [socket, joined, dead]);
@@ -271,6 +320,10 @@ export default function App() {
         if (canvasRef.current) {
           canvasRef.current.width = entry.contentRect.width;
           canvasRef.current.height = entry.contentRect.height;
+          canvasContextRef.current = canvasRef.current.getContext('2d', {
+            alpha: false,
+            desynchronized: true,
+          });
         }
       }
     });
@@ -287,8 +340,14 @@ export default function App() {
       animationFrameId = requestAnimationFrame(render);
 
       if (!canvasRef.current) return;
-      const ctx = canvasRef.current.getContext('2d');
+      const ctx =
+        canvasContextRef.current ??
+        canvasRef.current.getContext('2d', {
+          alpha: false,
+          desynchronized: true,
+        });
       if (!ctx) return;
+      canvasContextRef.current = ctx;
 
       const state = gameStateRef.current;
       const currentSocket = socketRef.current;
@@ -384,24 +443,9 @@ export default function App() {
       // Translate to center camera on player
       ctx.translate(width / 2 - camX, height / 2 - camY);
 
-      // Draw grid (only visible lines)
-      ctx.strokeStyle = '#e0e0e0';
-      ctx.lineWidth = 1;
-      const startX = Math.max(0, Math.floor(viewLeft / 50) * 50);
-      const endX = Math.min(MAP_WIDTH, viewRight);
-      for (let x = startX; x <= endX; x += 50) {
-        ctx.beginPath(); ctx.moveTo(x, Math.max(0, viewTop)); ctx.lineTo(x, Math.min(MAP_HEIGHT, viewBottom)); ctx.stroke();
+      if (arenaCanvasRef.current) {
+        ctx.drawImage(arenaCanvasRef.current, 0, 0);
       }
-      const startY = Math.max(0, Math.floor(viewTop / 50) * 50);
-      const endY = Math.min(MAP_HEIGHT, viewBottom);
-      for (let y = startY; y <= endY; y += 50) {
-        ctx.beginPath(); ctx.moveTo(Math.max(0, viewLeft), y); ctx.lineTo(Math.min(MAP_WIDTH, viewRight), y); ctx.stroke();
-      }
-
-      // Draw map boundary
-      ctx.strokeStyle = '#333';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
 
       // Draw powerups
       if (state?.powerUps) {
@@ -531,7 +575,7 @@ export default function App() {
       ctx.restore();
     };
 
-    render();
+    animationFrameId = requestAnimationFrame(render);
 
     return () => {
       cancelAnimationFrame(animationFrameId);
