@@ -5,15 +5,69 @@ const MAP_WIDTH = 1200;
 const MAP_HEIGHT = 1200;
 const PLAYER_RADIUS = 15;
 const SNAKE_RADIUS = 20;
+const PLAYER_SPEED = 300;
+const SPEED_BOOST_MULTIPLIER = 1.6;
 const UI_STATE_INTERVAL_MS = 33;
+const MAX_FRAME_TIME_MS = 50;
+const PLAYER_SMOOTHING = 12;
+const SNAKE_SMOOTHING = 14;
+const RECONCILIATION_SNAP_DISTANCE = 140;
+const RECONCILIATION_BLEND = 0.2;
+
+type Vec2 = {
+  x: number;
+  y: number;
+};
+
+type PowerUp = {
+  id: string;
+  x: number;
+  y: number;
+  type: 'speed' | 'invincible' | 'slow_snake';
+};
+
+type PlayerState = {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  color: string;
+  alive: boolean;
+  score: number;
+  speed?: boolean;
+  invincible?: boolean;
+};
+
+type GameState = {
+  status: 'waiting' | 'countdown' | 'playing';
+  elapsedTime: number;
+  countdownLeft: number;
+  players: PlayerState[];
+  powerUps: PowerUp[];
+  snakeSlow: boolean;
+  snake: {
+    targetLength: number;
+    body: Vec2[];
+  };
+  leaderboard: Array<{
+    name: string;
+    score: number;
+    alive: boolean;
+  }>;
+};
+
+const clampToArena = (position: Vec2): Vec2 => ({
+  x: Math.max(PLAYER_RADIUS, Math.min(MAP_WIDTH - PLAYER_RADIUS, position.x)),
+  y: Math.max(PLAYER_RADIUS, Math.min(MAP_HEIGHT - PLAYER_RADIUS, position.y)),
+});
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const keysRef = useRef<{ [key: string]: boolean }>({});
   const [socket, setSocket] = useState<Socket | null>(null);
-  const [gameState, setGameState] = useState<any>(null);
-  const gameStateRef = useRef<any>(null);
+  const [gameState, setGameState] = useState<GameState | null>(null);
+  const gameStateRef = useRef<GameState | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const [joined, setJoined] = useState(false);
   const [name, setName] = useState('');
@@ -26,6 +80,11 @@ export default function App() {
   const [adminPass, setAdminPass] = useState('');
   const [headImage, setHeadImage] = useState<HTMLImageElement | null>(null);
   const lastUiSyncRef = useRef(0);
+  const lastRenderTimeRef = useRef<number | null>(null);
+  const localInputRef = useRef<Vec2>({ x: 0, y: 0 });
+  const predictedSelfRef = useRef<Vec2 | null>(null);
+  const smoothedPlayersRef = useRef<Record<string, Vec2>>({});
+  const smoothedSnakeRef = useRef<Vec2[]>([]);
 
   useEffect(() => {
     const img = new Image();
@@ -64,7 +123,9 @@ export default function App() {
   }, [socket]);
 
   useEffect(() => {
-    const newSocket = io();
+    const newSocket = io({
+      transports: ['websocket'],
+    });
     setSocket(newSocket);
     socketRef.current = newSocket;
 
@@ -79,12 +140,48 @@ export default function App() {
       }
     });
 
-    newSocket.on('state', (state) => {
+    newSocket.on('state', (state: GameState) => {
       const previousState = gameStateRef.current;
       gameStateRef.current = state;
 
       // Check if we died or revived
-      const me = state?.players?.find((p: any) => p.id === newSocket.id);
+      const me = state.players?.find((player) => player.id === newSocket.id);
+      if (me) {
+        const predictedSelf = predictedSelfRef.current;
+        if (!predictedSelf || !me.alive) {
+          predictedSelfRef.current = { x: me.x, y: me.y };
+        } else {
+          const errorX = me.x - predictedSelf.x;
+          const errorY = me.y - predictedSelf.y;
+          const errorDistance = Math.hypot(errorX, errorY);
+          if (errorDistance >= RECONCILIATION_SNAP_DISTANCE) {
+            predictedSelfRef.current = { x: me.x, y: me.y };
+          } else {
+            predictedSelfRef.current = {
+              x: predictedSelf.x + errorX * RECONCILIATION_BLEND,
+              y: predictedSelf.y + errorY * RECONCILIATION_BLEND,
+            };
+          }
+        }
+      } else if (!joinedRef.current || deadRef.current) {
+        predictedSelfRef.current = null;
+      }
+
+      const nextPlayerIds = new Set<string>();
+      for (const player of state.players ?? []) {
+        nextPlayerIds.add(player.id);
+        smoothedPlayersRef.current[player.id] ??= { x: player.x, y: player.y };
+      }
+      for (const playerId of Object.keys(smoothedPlayersRef.current)) {
+        if (!nextPlayerIds.has(playerId)) {
+          delete smoothedPlayersRef.current[playerId];
+        }
+      }
+
+      if (state.snake?.body?.length > 0 && smoothedSnakeRef.current.length === 0) {
+        smoothedSnakeRef.current = state.snake.body.map((segment) => ({ x: segment.x, y: segment.y }));
+      }
+
       if (me) {
         if (!me.alive && !deadRef.current && joinedRef.current) {
           setDead(true);
@@ -138,7 +235,8 @@ export default function App() {
       if (keysRef.current['ArrowDown'] || keysRef.current['s'] || keysRef.current['S']) vy += 1;
       if (keysRef.current['ArrowLeft'] || keysRef.current['a'] || keysRef.current['A']) vx -= 1;
       if (keysRef.current['ArrowRight'] || keysRef.current['d'] || keysRef.current['D']) vx += 1;
-      
+
+      localInputRef.current = { x: vx, y: vy };
       socket.emit('input', { vx, vy });
     };
 
@@ -159,6 +257,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       keysRef.current = {};
+      localInputRef.current = { x: 0, y: 0 };
       socket.emit('input', { vx: 0, vy: 0 });
     };
   }, [socket, joined, dead]);
@@ -184,7 +283,7 @@ export default function App() {
   useEffect(() => {
     let animationFrameId: number;
 
-    const render = () => {
+    const render = (frameTime: number) => {
       animationFrameId = requestAnimationFrame(render);
 
       if (!canvasRef.current) return;
@@ -196,6 +295,10 @@ export default function App() {
       
       const width = canvasRef.current.width;
       const height = canvasRef.current.height;
+      const previousFrameTime = lastRenderTimeRef.current ?? frameTime;
+      const deltaTime = Math.min(MAX_FRAME_TIME_MS, frameTime - previousFrameTime);
+      const dt = deltaTime / 1000;
+      lastRenderTimeRef.current = frameTime;
 
       // Clear background
       ctx.fillStyle = '#f0f0f0';
@@ -203,18 +306,72 @@ export default function App() {
 
       if (!state || !currentSocket) return;
 
+      const renderedPlayers = (state.players ?? []).map((player) => {
+        if (player.id === currentSocket.id && player.alive) {
+          const predictedSelf = predictedSelfRef.current ?? { x: player.x, y: player.y };
+          predictedSelfRef.current = predictedSelf;
+
+          const input = localInputRef.current;
+          const inputMagnitude = Math.hypot(input.x, input.y);
+          if (inputMagnitude > 0) {
+            const movementSpeed = (player.speed ? SPEED_BOOST_MULTIPLIER : 1) * PLAYER_SPEED;
+            const normalizedX = input.x / inputMagnitude;
+            const normalizedY = input.y / inputMagnitude;
+            const nextPosition = clampToArena({
+              x: predictedSelf.x + normalizedX * movementSpeed * dt,
+              y: predictedSelf.y + normalizedY * movementSpeed * dt,
+            });
+            predictedSelf.x = nextPosition.x;
+            predictedSelf.y = nextPosition.y;
+          }
+
+          return {
+            ...player,
+            x: predictedSelf.x,
+            y: predictedSelf.y,
+          };
+        }
+
+        const smoothedPosition = smoothedPlayersRef.current[player.id] ?? { x: player.x, y: player.y };
+        const followAmount = Math.min(1, dt * PLAYER_SMOOTHING);
+        smoothedPosition.x += (player.x - smoothedPosition.x) * followAmount;
+        smoothedPosition.y += (player.y - smoothedPosition.y) * followAmount;
+        smoothedPlayersRef.current[player.id] = smoothedPosition;
+
+        return {
+          ...player,
+          x: smoothedPosition.x,
+          y: smoothedPosition.y,
+        };
+      });
+
+      const snakeTargetBody = state.snake?.body ?? [];
+      if (snakeTargetBody.length === 0) {
+        smoothedSnakeRef.current = [];
+      } else {
+        const followAmount = Math.min(1, dt * SNAKE_SMOOTHING);
+        smoothedSnakeRef.current = snakeTargetBody.map((segment, index) => {
+          const currentSegment = smoothedSnakeRef.current[index] ?? segment;
+          return {
+            x: currentSegment.x + (segment.x - currentSegment.x) * followAmount,
+            y: currentSegment.y + (segment.y - currentSegment.y) * followAmount,
+          };
+        });
+      }
+      const renderedSnakeBody = smoothedSnakeRef.current;
+
       // Find our player to center camera
-      const me = state?.players?.find((p: any) => p.id === currentSocket.id);
+      const me = renderedPlayers.find((player) => player.id === currentSocket.id);
       let camX = MAP_WIDTH / 2;
       let camY = MAP_HEIGHT / 2;
       
       if (me && me.alive) {
         camX = me.x;
         camY = me.y;
-      } else if (state?.snake?.body?.[0]) {
+      } else if (renderedSnakeBody[0]) {
         // Spectator camera follows the snake head
-        camX = state.snake.body[0].x || 0;
-        camY = state.snake.body[0].y || 0;
+        camX = renderedSnakeBody[0].x || 0;
+        camY = renderedSnakeBody[0].y || 0;
       }
       
       // Calculate viewport bounds for culling
@@ -272,11 +429,10 @@ export default function App() {
       }
 
       // Draw snake
-      const snake = state?.snake;
-      if (snake && snake?.body?.length > 0) {
+      if (renderedSnakeBody.length > 0) {
         const isSlowed = state.snakeSlow;
-        for (let i = snake.body.length - 1; i >= 0; i--) {
-          const segment = snake.body[i];
+        for (let i = renderedSnakeBody.length - 1; i >= 0; i--) {
+          const segment = renderedSnakeBody[i];
           
           // Viewport culling - skip rendering if segment is off-screen
           if (segment.x < viewLeft || segment.x > viewRight || segment.y < viewTop || segment.y > viewBottom) {
@@ -295,9 +451,9 @@ export default function App() {
           // Draw head image, eyes and grin on head
           if (i === 0) {
             let angle = 0;
-            if (snake.body.length > 1) {
-              const dx = segment.x - snake.body[1].x;
-              const dy = segment.y - snake.body[1].y;
+            if (renderedSnakeBody.length > 1) {
+              const dx = segment.x - renderedSnakeBody[1].x;
+              const dy = segment.y - renderedSnakeBody[1].y;
               angle = Math.atan2(dy, dx);
             }
 
@@ -333,8 +489,8 @@ export default function App() {
       }
 
       // Draw players
-      if (state?.players) {
-        for (const player of state.players) {
+      if (renderedPlayers.length > 0) {
+        for (const player of renderedPlayers) {
           if (!player || !player.alive) continue;
           
           // Draw auras
@@ -379,12 +535,14 @@ export default function App() {
 
     return () => {
       cancelAnimationFrame(animationFrameId);
+      lastRenderTimeRef.current = null;
     };
   }, []);
 
   const handleJoin = (e: React.FormEvent) => {
     e.preventDefault();
     if (name.trim() && socket) {
+      predictedSelfRef.current = null;
       socket.emit('join', name);
       setJoined(true);
       setDead(false);
