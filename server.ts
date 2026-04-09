@@ -9,9 +9,13 @@ const PLAYER_RADIUS = 15;
 const SNAKE_RADIUS = 20;
 const PLAYER_SPEED = 300; // pixels per second
 const SNAKE_SPEED = 180; // pixels per second
-const TICK_RATE = 30; // 30 updates per second
-const TICK_MS = 1000 / TICK_RATE;
+const SIMULATION_TICK_RATE = 30; // Server-side gameplay stays responsive
+const SIMULATION_TICK_MS = 1000 / SIMULATION_TICK_RATE;
+const SNAPSHOT_RATE = 12; // Fewer full-state broadcasts reduce jitter under load
+const SNAPSHOT_MS = 1000 / SNAPSHOT_RATE;
 const MAX_SNAKE_LENGTH = 400; // Cap snake length to prevent lag
+const MAX_SNAKE_POINTS_PER_SNAPSHOT = 140;
+const PRESERVED_SNAKE_HEAD_POINTS = 40;
 const SPEED_RAMP_DURATION_MS = 3 * 60 * 1000; // 3 minutes to reach max speed
 const MAX_SNAKE_SPEED = 350; // Faster than player (300)
 const POWERUP_RADIUS = 12;
@@ -96,6 +100,34 @@ function resetSnake() {
   lastGrowTime = Date.now();
 }
 
+function serializeSnakeBody(body: Snake['body']) {
+  const toPoint = (segment: { x: number; y: number }) => ({
+    x: Math.round(segment.x),
+    y: Math.round(segment.y),
+  });
+
+  if (body.length <= MAX_SNAKE_POINTS_PER_SNAPSHOT) {
+    return body.map(toPoint);
+  }
+
+  const visibleBody = body.slice(0, PRESERVED_SNAKE_HEAD_POINTS).map(toPoint);
+  const tailLength = body.length - PRESERVED_SNAKE_HEAD_POINTS;
+  const remainingSlots = Math.max(1, MAX_SNAKE_POINTS_PER_SNAPSHOT - visibleBody.length);
+  const stride = Math.max(1, Math.ceil(tailLength / remainingSlots));
+
+  for (let i = PRESERVED_SNAKE_HEAD_POINTS; i < body.length; i += stride) {
+    visibleBody.push(toPoint(body[i]));
+  }
+
+  const tail = toPoint(body[body.length - 1]);
+  const lastVisible = visibleBody[visibleBody.length - 1];
+  if (!lastVisible || lastVisible.x !== tail.x || lastVisible.y !== tail.y) {
+    visibleBody.push(tail);
+  }
+
+  return visibleBody;
+}
+
 function updateGame() {
   const now = Date.now();
 
@@ -147,8 +179,8 @@ function updateGame() {
     let dy = 0;
     if (mag > 0) {
       const currentSpeed = now < player.speedUntil ? PLAYER_SPEED * SPEED_BOOST_MULTIPLIER : PLAYER_SPEED;
-      dx = (player.vx / mag) * currentSpeed * (TICK_MS / 1000);
-      dy = (player.vy / mag) * currentSpeed * (TICK_MS / 1000);
+      dx = (player.vx / mag) * currentSpeed * (SIMULATION_TICK_MS / 1000);
+      dy = (player.vy / mag) * currentSpeed * (SIMULATION_TICK_MS / 1000);
     }
 
     player.x += dx;
@@ -203,14 +235,14 @@ function updateGame() {
       const mag = Math.hypot(dx, dy);
       
       if (mag > 0) {
-        moveX = (dx / mag) * currentSnakeSpeed * (TICK_MS / 1000);
-        moveY = (dy / mag) * currentSnakeSpeed * (TICK_MS / 1000);
+        moveX = (dx / mag) * currentSnakeSpeed * (SIMULATION_TICK_MS / 1000);
+        moveY = (dy / mag) * currentSnakeSpeed * (SIMULATION_TICK_MS / 1000);
       }
     } else {
       // Wander
       wanderAngle += (Math.random() - 0.5) * 0.5;
-      moveX = Math.cos(wanderAngle) * currentSnakeSpeed * (TICK_MS / 1000);
-      moveY = Math.sin(wanderAngle) * currentSnakeSpeed * (TICK_MS / 1000);
+      moveX = Math.cos(wanderAngle) * currentSnakeSpeed * (SIMULATION_TICK_MS / 1000);
+      moveY = Math.sin(wanderAngle) * currentSnakeSpeed * (SIMULATION_TICK_MS / 1000);
     }
 
     let newHead = {
@@ -266,6 +298,50 @@ function updateGame() {
       snake.body.pop();
     }
   }
+}
+
+function broadcastState(io: Server) {
+  const now = Date.now();
+  const playersList = Array.from(players.values()).map((player) => ({
+    id: player.id,
+    name: player.name,
+    x: Math.round(player.x),
+    y: Math.round(player.y),
+    color: player.color,
+    alive: player.alive,
+    score: player.score,
+    speed: now < player.speedUntil,
+    invincible: now < player.invincibleUntil,
+  }));
+
+  const leaderboard = [...playersList]
+    .sort((left, right) => right.score - left.score)
+    .slice(0, 10)
+    .map((player) => ({ name: player.name, score: player.score, alive: player.alive }));
+
+  let elapsedTime = 0;
+  if (gameStatus === 'playing' && gameStartTime) {
+    elapsedTime = Math.floor((now - gameStartTime) / 1000);
+  }
+
+  let countdownLeft = 0;
+  if (gameStatus === 'countdown' && countdownEndTime) {
+    countdownLeft = Math.ceil((countdownEndTime - now) / 1000);
+  }
+
+  io.emit('state', {
+    status: gameStatus,
+    elapsedTime,
+    countdownLeft,
+    players: playersList,
+    powerUps,
+    snakeSlow: now < snakeSlowUntil,
+    snake: {
+      targetLength: snake.targetLength,
+      body: serializeSnakeBody(snake.body),
+    },
+    leaderboard,
+  });
 }
 
 async function startServer() {
@@ -368,53 +444,14 @@ async function startServer() {
     });
   });
 
-  // Game loop
+  // Run gameplay simulation at a higher rate than network snapshots.
   setInterval(() => {
     updateGame();
-    
-    // Broadcast state
-    const now = Date.now();
-    const playersList = Array.from(players.values()).map(p => ({
-      id: p.id,
-      name: p.name,
-      x: Math.round(p.x),
-      y: Math.round(p.y),
-      color: p.color,
-      alive: p.alive,
-      score: p.score,
-      speed: now < p.speedUntil,
-      invincible: now < p.invincibleUntil
-    }));
-    
-    const leaderboard = [...playersList]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 10)
-      .map(p => ({ name: p.name, score: p.score, alive: p.alive }));
+  }, SIMULATION_TICK_MS);
 
-    let elapsedTime = 0;
-    if (gameStatus === 'playing' && gameStartTime) {
-      elapsedTime = Math.floor((Date.now() - gameStartTime) / 1000);
-    }
-
-    let countdownLeft = 0;
-    if (gameStatus === 'countdown' && countdownEndTime) {
-      countdownLeft = Math.ceil((countdownEndTime - Date.now()) / 1000);
-    }
-
-    io.emit('state', {
-      status: gameStatus,
-      elapsedTime,
-      countdownLeft,
-      players: playersList,
-      powerUps,
-      snakeSlow: now < snakeSlowUntil,
-      snake: {
-        targetLength: snake.targetLength,
-        body: snake.body.map(s => ({ x: Math.round(s.x), y: Math.round(s.y) }))
-      },
-      leaderboard
-    });
-  }, TICK_MS);
+  setInterval(() => {
+    broadcastState(io);
+  }, SNAPSHOT_MS);
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production') {

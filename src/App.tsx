@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 
 const MAP_WIDTH = 1200;
 const MAP_HEIGHT = 1200;
 const PLAYER_RADIUS = 15;
 const SNAKE_RADIUS = 20;
+const UI_STATE_INTERVAL_MS = 100;
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -24,6 +25,7 @@ export default function App() {
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [adminPass, setAdminPass] = useState('');
   const [headImage, setHeadImage] = useState<HTMLImageElement | null>(null);
+  const lastUiSyncRef = useRef(0);
 
   useEffect(() => {
     const img = new Image();
@@ -62,12 +64,9 @@ export default function App() {
   }, [socket]);
 
   useEffect(() => {
-    gameStateRef.current = gameState;
-  }, [gameState]);
-
-  useEffect(() => {
     const newSocket = io();
     setSocket(newSocket);
+    socketRef.current = newSocket;
 
     newSocket.on('connect', () => {
       // Re-authenticate admin if we were logged in
@@ -81,8 +80,9 @@ export default function App() {
     });
 
     newSocket.on('state', (state) => {
-      setGameState(state);
-      
+      const previousState = gameStateRef.current;
+      gameStateRef.current = state;
+
       // Check if we died or revived
       const me = state?.players?.find((p: any) => p.id === newSocket.id);
       if (me) {
@@ -96,6 +96,21 @@ export default function App() {
           setSpectating(false);
         }
       }
+
+      const now = performance.now();
+      const shouldRefreshUi =
+        !previousState ||
+        now - lastUiSyncRef.current >= UI_STATE_INTERVAL_MS ||
+        previousState?.status !== state?.status ||
+        previousState?.countdownLeft !== state?.countdownLeft ||
+        previousState?.elapsedTime !== state?.elapsedTime;
+
+      if (shouldRefreshUi) {
+        lastUiSyncRef.current = now;
+        startTransition(() => {
+          setGameState(state);
+        });
+      }
     });
 
     newSocket.on('admin:auth', (success: boolean) => {
@@ -108,6 +123,7 @@ export default function App() {
     });
 
     return () => {
+      socketRef.current = null;
       newSocket.close();
     };
   }, []);
