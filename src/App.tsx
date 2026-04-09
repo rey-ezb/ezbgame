@@ -161,7 +161,8 @@ export default function App() {
 
   useEffect(() => {
     const newSocket = io({
-      transports: ['websocket'],
+      transports: ['websocket', 'polling'],
+      rememberUpgrade: true,
     });
     setSocket(newSocket);
     socketRef.current = newSocket;
