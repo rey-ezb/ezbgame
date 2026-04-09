@@ -16,6 +16,9 @@ const SNAPSHOT_MS = 1000 / SNAPSHOT_RATE;
 const MAX_SNAKE_LENGTH = 400; // Cap snake length to prevent lag
 const MAX_SNAKE_POINTS_PER_SNAPSHOT = 140;
 const PRESERVED_SNAKE_HEAD_POINTS = 40;
+const DRAGON_PHASE_START_SECONDS = 120;
+const DRAGON_SPEED_BONUS = 55;
+const DRAGON_COLLISION_RADIUS_BONUS = 8;
 const SPEED_RAMP_DURATION_MS = 3 * 60 * 1000; // 3 minutes to reach max speed
 const MAX_SNAKE_SPEED = 350; // Faster than player (300)
 const POWERUP_RADIUS = 12;
@@ -50,6 +53,8 @@ interface Snake {
   body: { x: number; y: number }[];
   targetLength: number;
 }
+
+type SnakeForm = 'snake' | 'dragon';
 
 const players = new Map<string, Player>();
 let gameStatus: 'waiting' | 'countdown' | 'playing' = 'waiting';
@@ -98,6 +103,18 @@ function resetSnake() {
   };
   lastEatTime = Date.now();
   lastGrowTime = Date.now();
+}
+
+function getElapsedSeconds(now: number) {
+  if (gameStatus !== 'playing' || !gameStartTime) {
+    return 0;
+  }
+
+  return Math.floor((now - gameStartTime) / 1000);
+}
+
+function getSnakeForm(now: number): SnakeForm {
+  return getElapsedSeconds(now) >= DRAGON_PHASE_START_SECONDS ? 'dragon' : 'snake';
 }
 
 function serializeSnakeBody(body: Snake['body']) {
@@ -200,10 +217,14 @@ function updateGame() {
 
   if (gameStatus === 'playing') {
     let currentSnakeSpeed = SNAKE_SPEED;
+    const snakeForm = getSnakeForm(now);
     if (gameStartTime) {
       const elapsed = now - gameStartTime;
       const speedIncrease = (elapsed / SPEED_RAMP_DURATION_MS) * (MAX_SNAKE_SPEED - SNAKE_SPEED);
       currentSnakeSpeed = Math.min(SNAKE_SPEED + speedIncrease, MAX_SNAKE_SPEED);
+    }
+    if (snakeForm === 'dragon') {
+      currentSnakeSpeed += DRAGON_SPEED_BONUS;
     }
     if (now < snakeSlowUntil) {
       currentSnakeSpeed *= SNAKE_SLOW_MULTIPLIER;
@@ -263,7 +284,8 @@ function updateGame() {
     snake.body.unshift(newHead);
     
     // Check collision with players
-    const collisionRadiusSq = (PLAYER_RADIUS + SNAKE_RADIUS) ** 2;
+    const activeSnakeRadius = SNAKE_RADIUS + (snakeForm === 'dragon' ? DRAGON_COLLISION_RADIUS_BONUS : 0);
+    const collisionRadiusSq = (PLAYER_RADIUS + activeSnakeRadius) ** 2;
     for (const player of players.values()) {
       if (!player.alive) continue;
       if (now < player.invincibleUntil) continue;
@@ -302,6 +324,7 @@ function updateGame() {
 
 function broadcastState(io: Server) {
   const now = Date.now();
+  const snakeForm = getSnakeForm(now);
   const playersList = Array.from(players.values()).map((player) => ({
     id: player.id,
     name: player.name,
@@ -319,10 +342,7 @@ function broadcastState(io: Server) {
     .slice(0, 10)
     .map((player) => ({ name: player.name, score: player.score, alive: player.alive }));
 
-  let elapsedTime = 0;
-  if (gameStatus === 'playing' && gameStartTime) {
-    elapsedTime = Math.floor((now - gameStartTime) / 1000);
-  }
+  const elapsedTime = getElapsedSeconds(now);
 
   let countdownLeft = 0;
   if (gameStatus === 'countdown' && countdownEndTime) {
@@ -338,6 +358,7 @@ function broadcastState(io: Server) {
     snakeSlow: now < snakeSlowUntil,
     snake: {
       targetLength: snake.targetLength,
+      form: snakeForm,
       body: serializeSnakeBody(snake.body),
     },
     leaderboard,

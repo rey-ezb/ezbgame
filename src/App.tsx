@@ -48,6 +48,7 @@ type GameState = {
   snakeSlow: boolean;
   snake: {
     targetLength: number;
+    form: 'snake' | 'dragon';
     body: Vec2[];
   };
   leaderboard: Array<{
@@ -115,7 +116,6 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [adminPass, setAdminPass] = useState('');
-  const [headImage, setHeadImage] = useState<HTMLImageElement | null>(null);
   const lastUiSyncRef = useRef(0);
   const lastRenderTimeRef = useRef<number | null>(null);
   const localInputRef = useRef<Vec2>({ x: 0, y: 0 });
@@ -124,12 +124,6 @@ export default function App() {
   const smoothedSnakeRef = useRef<Vec2[]>([]);
   const arenaCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSentInputRef = useRef<Vec2>({ x: 0, y: 0 });
-
-  useEffect(() => {
-    const img = new Image();
-    img.src = '/head.png';
-    img.onload = () => setHeadImage(img);
-  }, []);
 
   useEffect(() => {
     arenaCanvasRef.current = createArenaCanvas();
@@ -243,7 +237,8 @@ export default function App() {
         now - lastUiSyncRef.current >= UI_STATE_INTERVAL_MS ||
         previousState?.status !== state?.status ||
         previousState?.countdownLeft !== state?.countdownLeft ||
-        previousState?.elapsedTime !== state?.elapsedTime;
+        previousState?.elapsedTime !== state?.elapsedTime ||
+        previousState?.snake?.form !== state?.snake?.form;
 
       if (shouldRefreshUi) {
         lastUiSyncRef.current = now;
@@ -418,6 +413,7 @@ export default function App() {
         });
       }
       const renderedSnakeBody = smoothedSnakeRef.current;
+      const isDragon = state?.snake?.form === 'dragon';
 
       // Find our player to center camera
       const me = currentSocket ? renderedPlayers.find((player) => player.id === currentSocket.id) : undefined;
@@ -483,16 +479,20 @@ export default function App() {
             continue;
           }
 
-          ctx.fillStyle = isSlowed ? (i === 0 ? '#9333ea' : '#a855f7') : (i === 0 ? '#16a34a' : '#22c55e');
+          ctx.fillStyle = isDragon
+            ? (i === 0 ? '#ea580c' : '#f97316')
+            : isSlowed
+              ? (i === 0 ? '#9333ea' : '#a855f7')
+              : (i === 0 ? '#16a34a' : '#22c55e');
           ctx.beginPath();
-          const radius = Math.max(1, SNAKE_RADIUS - (i * 0.05));
+          const radius = Math.max(1, (isDragon ? SNAKE_RADIUS + 8 : SNAKE_RADIUS) - (i * 0.05));
           ctx.arc(segment.x, segment.y, radius, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = isSlowed ? '#7e22ce' : '#15803d';
+          ctx.strokeStyle = isDragon ? '#9a3412' : isSlowed ? '#7e22ce' : '#15803d';
           ctx.lineWidth = 2;
           ctx.stroke();
           
-          // Draw head image, eyes and grin on head
+          // Draw the snake or dragon head.
           if (i === 0) {
             let angle = 0;
             if (renderedSnakeBody.length > 1) {
@@ -505,27 +505,57 @@ export default function App() {
             ctx.translate(segment.x, segment.y);
             ctx.rotate(angle);
 
-            // Draw image if loaded
-            if (headImage) {
-              ctx.drawImage(headImage, -radius * 1.5, -radius * 1.5, radius * 3, radius * 3);
+            if (isDragon) {
+              ctx.fillStyle = '#facc15';
+              ctx.beginPath();
+              ctx.moveTo(-radius * 0.2, -radius * 1.4);
+              ctx.lineTo(radius * 0.35, -radius * 0.55);
+              ctx.lineTo(-radius * 0.45, -radius * 0.55);
+              ctx.closePath();
+              ctx.fill();
+
+              ctx.beginPath();
+              ctx.moveTo(-radius * 0.2, radius * 1.4);
+              ctx.lineTo(radius * 0.35, radius * 0.55);
+              ctx.lineTo(-radius * 0.45, radius * 0.55);
+              ctx.closePath();
+              ctx.fill();
+
+              ctx.fillStyle = '#111827';
+              ctx.beginPath(); ctx.arc(radius * 0.3, -radius * 0.4, 4, 0, Math.PI * 2); ctx.fill();
+              ctx.beginPath(); ctx.arc(radius * 0.3, radius * 0.4, 4, 0, Math.PI * 2); ctx.fill();
+
+              ctx.strokeStyle = '#7f1d1d';
+              ctx.lineWidth = 4;
+              ctx.beginPath();
+              ctx.moveTo(radius * 0.15, -radius * 0.45);
+              ctx.lineTo(radius * 0.95, -radius * 0.95);
+              ctx.moveTo(radius * 0.15, radius * 0.45);
+              ctx.lineTo(radius * 0.95, radius * 0.95);
+              ctx.stroke();
+
+              ctx.fillStyle = '#fde68a';
+              ctx.beginPath();
+              ctx.moveTo(radius * 0.95, 0);
+              ctx.lineTo(radius * 1.45, -radius * 0.28);
+              ctx.lineTo(radius * 1.45, radius * 0.28);
+              ctx.closePath();
+              ctx.fill();
+            } else {
+              ctx.fillStyle = 'white';
+              ctx.beginPath(); ctx.arc(4, -8, 6, 0, Math.PI * 2); ctx.fill();
+              ctx.beginPath(); ctx.arc(4, 8, 6, 0, Math.PI * 2); ctx.fill();
+              
+              ctx.fillStyle = 'black';
+              ctx.beginPath(); ctx.arc(6, -8, 3, 0, Math.PI * 2); ctx.fill();
+              ctx.beginPath(); ctx.arc(6, 8, 3, 0, Math.PI * 2); ctx.fill();
+
+              ctx.beginPath();
+              ctx.arc(2, 0, 12, -Math.PI / 2.5, Math.PI / 2.5);
+              ctx.strokeStyle = 'black';
+              ctx.lineWidth = 3;
+              ctx.stroke();
             }
-
-            // Eyes
-            ctx.fillStyle = 'white';
-            ctx.beginPath(); ctx.arc(4, -8, 6, 0, Math.PI * 2); ctx.fill();
-            ctx.beginPath(); ctx.arc(4, 8, 6, 0, Math.PI * 2); ctx.fill();
-            
-            // Pupils
-            ctx.fillStyle = 'black';
-            ctx.beginPath(); ctx.arc(6, -8, 3, 0, Math.PI * 2); ctx.fill();
-            ctx.beginPath(); ctx.arc(6, 8, 3, 0, Math.PI * 2); ctx.fill();
-
-            // Grin
-            ctx.beginPath();
-            ctx.arc(2, 0, 12, -Math.PI / 2.5, Math.PI / 2.5);
-            ctx.strokeStyle = 'black';
-            ctx.lineWidth = 3;
-            ctx.stroke();
 
             ctx.restore();
           }
@@ -680,7 +710,7 @@ export default function App() {
           <div className="absolute top-4 left-1/2 transform -translate-x-1/2 bg-white/90 backdrop-blur px-6 py-2 rounded-full shadow-lg border border-gray-200 pointer-events-auto font-mono text-3xl font-black text-gray-800 z-40 flex flex-col items-center">
             <div>{Math.floor((gameState.elapsedTime || 0) / 60).toString().padStart(2, '0')}:{((gameState.elapsedTime || 0) % 60).toString().padStart(2, '0')}</div>
             <div className="text-xs text-red-500 font-bold uppercase tracking-widest mt-1">
-              {gameState.elapsedTime > 180 ? 'Snake is enraged!' : 'Survival Time'}
+              {gameState.snake?.form === 'dragon' ? 'Dragon phase' : 'Survival Time'}
             </div>
           </div>
         )}
@@ -707,7 +737,7 @@ export default function App() {
           <div className="absolute inset-0 flex items-center justify-center bg-black/15 pointer-events-auto">
             <div className="bg-white p-8 rounded-2xl shadow-2xl max-w-md w-full text-center">
               <h1 className="text-4xl font-black text-gray-900 mb-2 tracking-tight">SNAKE SURVIVAL</h1>
-              <p className="text-gray-600 mb-4">Use Arrow Keys or WASD to move.<br/>Avoid the giant snake! It grows every second.</p>
+              <p className="text-gray-600 mb-4">Use Arrow Keys or WASD to move.<br/>Survive 2 minutes and the snake transforms into a dragon.</p>
               
               <div className="bg-gray-50 rounded-xl p-4 mb-6 text-left text-sm border border-gray-200">
                 <p className="font-bold text-gray-800 mb-2">Power-ups:</p>
