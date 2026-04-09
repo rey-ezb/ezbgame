@@ -1,0 +1,5 @@
+{
+  "name": "Snake Survival Multiplayer",
+  "description": "A real-time multiplayer game where up to 20 players try to survive an ever-growing giant snake.",
+  "requestFramePermissions": []
+}

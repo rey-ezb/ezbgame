@@ -1,0 +1,581 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { io, Socket } from 'socket.io-client';
+
+const MAP_WIDTH = 1200;
+const MAP_HEIGHT = 1200;
+const PLAYER_RADIUS = 15;
+const SNAKE_RADIUS = 20;
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const keysRef = useRef<{ [key: string]: boolean }>({});
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [gameState, setGameState] = useState<any>(null);
+  const gameStateRef = useRef<any>(null);
+  const socketRef = useRef<Socket | null>(null);
+  const [joined, setJoined] = useState(false);
+  const [name, setName] = useState('');
+  const [dead, setDead] = useState(false);
+  const [score, setScore] = useState(0);
+  const [spectating, setSpectating] = useState(false);
+  
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [showAdminModal, setShowAdminModal] = useState(false);
+  const [adminPass, setAdminPass] = useState('');
+  const [headImage, setHeadImage] = useState<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    const img = new Image();
+    img.src = '/head.png';
+    img.onload = () => setHeadImage(img);
+  }, []);
+
+  const joinedRef = useRef(joined);
+  const deadRef = useRef(dead);
+  const adminPassRef = useRef(adminPass);
+  const isAdminRef = useRef(isAdmin);
+  const nameRef = useRef(name);
+  
+  useEffect(() => {
+    joinedRef.current = joined;
+  }, [joined]);
+
+  useEffect(() => {
+    deadRef.current = dead;
+  }, [dead]);
+
+  useEffect(() => {
+    adminPassRef.current = adminPass;
+  }, [adminPass]);
+
+  useEffect(() => {
+    isAdminRef.current = isAdmin;
+  }, [isAdmin]);
+
+  useEffect(() => {
+    nameRef.current = name;
+  }, [name]);
+
+  useEffect(() => {
+    socketRef.current = socket;
+  }, [socket]);
+
+  useEffect(() => {
+    gameStateRef.current = gameState;
+  }, [gameState]);
+
+  useEffect(() => {
+    const newSocket = io();
+    setSocket(newSocket);
+
+    newSocket.on('connect', () => {
+      // Re-authenticate admin if we were logged in
+      if (isAdminRef.current && adminPassRef.current) {
+        newSocket.emit('admin:login', adminPassRef.current);
+      }
+      // Re-join game if we were playing
+      if (joinedRef.current && !deadRef.current && nameRef.current) {
+        newSocket.emit('join', nameRef.current);
+      }
+    });
+
+    newSocket.on('state', (state) => {
+      setGameState(state);
+      
+      // Check if we died or revived
+      const me = state?.players?.find((p: any) => p.id === newSocket.id);
+      if (me) {
+        if (!me.alive && !deadRef.current && joinedRef.current) {
+          setDead(true);
+          setJoined(false);
+          setScore(me.score);
+        } else if (me.alive && (!joinedRef.current || deadRef.current)) {
+          setDead(false);
+          setJoined(true);
+          setSpectating(false);
+        }
+      }
+    });
+
+    newSocket.on('admin:auth', (success: boolean) => {
+      if (success) {
+        setIsAdmin(true);
+        setShowAdminModal(false);
+      } else {
+        alert('Incorrect password');
+      }
+    });
+
+    return () => {
+      newSocket.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!socket || !joined || dead) return;
+
+    const updateVelocity = () => {
+      let vx = 0;
+      let vy = 0;
+      if (keysRef.current['ArrowUp'] || keysRef.current['w'] || keysRef.current['W']) vy -= 1;
+      if (keysRef.current['ArrowDown'] || keysRef.current['s'] || keysRef.current['S']) vy += 1;
+      if (keysRef.current['ArrowLeft'] || keysRef.current['a'] || keysRef.current['A']) vx -= 1;
+      if (keysRef.current['ArrowRight'] || keysRef.current['d'] || keysRef.current['D']) vx += 1;
+      
+      socket.emit('input', { vx, vy });
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      keysRef.current[e.key] = true;
+      updateVelocity();
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      keysRef.current[e.key] = false;
+      updateVelocity();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      keysRef.current = {};
+      socket.emit('input', { vx: 0, vy: 0 });
+    };
+  }, [socket, joined, dead]);
+
+  // Handle canvas resize with ResizeObserver
+  useEffect(() => {
+    if (!containerRef.current || !canvasRef.current) return;
+    
+    const resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (canvasRef.current) {
+          canvasRef.current.width = entry.contentRect.width;
+          canvasRef.current.height = entry.contentRect.height;
+        }
+      }
+    });
+    
+    resizeObserver.observe(containerRef.current);
+    return () => resizeObserver.disconnect();
+  }, []);
+
+  // Render game loop
+  useEffect(() => {
+    let animationFrameId: number;
+
+    const render = () => {
+      animationFrameId = requestAnimationFrame(render);
+
+      if (!canvasRef.current) return;
+      const ctx = canvasRef.current.getContext('2d');
+      if (!ctx) return;
+
+      const state = gameStateRef.current;
+      const currentSocket = socketRef.current;
+      
+      const width = canvasRef.current.width;
+      const height = canvasRef.current.height;
+
+      // Clear background
+      ctx.fillStyle = '#f0f0f0';
+      ctx.fillRect(0, 0, width, height);
+
+      if (!state || !currentSocket) return;
+
+      // Find our player to center camera
+      const me = state?.players?.find((p: any) => p.id === currentSocket.id);
+      let camX = MAP_WIDTH / 2;
+      let camY = MAP_HEIGHT / 2;
+      
+      if (me && me.alive) {
+        camX = me.x;
+        camY = me.y;
+      } else if (state?.snake?.body?.[0]) {
+        // Spectator camera follows the snake head
+        camX = state.snake.body[0].x || 0;
+        camY = state.snake.body[0].y || 0;
+      }
+      
+      // Calculate viewport bounds for culling
+      const viewLeft = camX - width / 2 - 100;
+      const viewRight = camX + width / 2 + 100;
+      const viewTop = camY - height / 2 - 100;
+      const viewBottom = camY + height / 2 + 100;
+      
+      ctx.save();
+      // Translate to center camera on player
+      ctx.translate(width / 2 - camX, height / 2 - camY);
+
+      // Draw grid (only visible lines)
+      ctx.strokeStyle = '#e0e0e0';
+      ctx.lineWidth = 1;
+      const startX = Math.max(0, Math.floor(viewLeft / 50) * 50);
+      const endX = Math.min(MAP_WIDTH, viewRight);
+      for (let x = startX; x <= endX; x += 50) {
+        ctx.beginPath(); ctx.moveTo(x, Math.max(0, viewTop)); ctx.lineTo(x, Math.min(MAP_HEIGHT, viewBottom)); ctx.stroke();
+      }
+      const startY = Math.max(0, Math.floor(viewTop / 50) * 50);
+      const endY = Math.min(MAP_HEIGHT, viewBottom);
+      for (let y = startY; y <= endY; y += 50) {
+        ctx.beginPath(); ctx.moveTo(Math.max(0, viewLeft), y); ctx.lineTo(Math.min(MAP_WIDTH, viewRight), y); ctx.stroke();
+      }
+
+      // Draw map boundary
+      ctx.strokeStyle = '#333';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+
+      // Draw powerups
+      if (state?.powerUps) {
+        for (const pu of state.powerUps) {
+          if (pu.x < viewLeft || pu.x > viewRight || pu.y < viewTop || pu.y > viewBottom) continue;
+          
+          ctx.beginPath();
+          ctx.arc(pu.x, pu.y, 12, 0, Math.PI * 2);
+          
+          if (pu.type === 'speed') ctx.fillStyle = '#fbbf24'; // amber-400
+          else if (pu.type === 'invincible') ctx.fillStyle = '#22d3ee'; // cyan-400
+          else if (pu.type === 'slow_snake') ctx.fillStyle = '#c084fc'; // purple-400
+          
+          ctx.fill();
+          ctx.strokeStyle = '#fff';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = '#000';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pu.type === 'speed' ? '⚡' : pu.type === 'invincible' ? '🛡️' : '🐌', pu.x, pu.y + 1);
+        }
+      }
+
+      // Draw snake
+      const snake = state?.snake;
+      if (snake && snake?.body?.length > 0) {
+        const isSlowed = state.snakeSlow;
+        for (let i = snake.body.length - 1; i >= 0; i--) {
+          const segment = snake.body[i];
+          
+          // Viewport culling - skip rendering if segment is off-screen
+          if (segment.x < viewLeft || segment.x > viewRight || segment.y < viewTop || segment.y > viewBottom) {
+            continue;
+          }
+
+          ctx.fillStyle = isSlowed ? (i === 0 ? '#9333ea' : '#a855f7') : (i === 0 ? '#16a34a' : '#22c55e');
+          ctx.beginPath();
+          const radius = Math.max(1, SNAKE_RADIUS - (i * 0.05));
+          ctx.arc(segment.x, segment.y, radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = isSlowed ? '#7e22ce' : '#15803d';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          
+          // Draw head image, eyes and grin on head
+          if (i === 0) {
+            let angle = 0;
+            if (snake.body.length > 1) {
+              const dx = segment.x - snake.body[1].x;
+              const dy = segment.y - snake.body[1].y;
+              angle = Math.atan2(dy, dx);
+            }
+
+            ctx.save();
+            ctx.translate(segment.x, segment.y);
+            ctx.rotate(angle);
+
+            // Draw image if loaded
+            if (headImage) {
+              ctx.drawImage(headImage, -radius * 1.5, -radius * 1.5, radius * 3, radius * 3);
+            }
+
+            // Eyes
+            ctx.fillStyle = 'white';
+            ctx.beginPath(); ctx.arc(4, -8, 6, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(4, 8, 6, 0, Math.PI * 2); ctx.fill();
+            
+            // Pupils
+            ctx.fillStyle = 'black';
+            ctx.beginPath(); ctx.arc(6, -8, 3, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(6, 8, 3, 0, Math.PI * 2); ctx.fill();
+
+            // Grin
+            ctx.beginPath();
+            ctx.arc(2, 0, 12, -Math.PI / 2.5, Math.PI / 2.5);
+            ctx.strokeStyle = 'black';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+
+            ctx.restore();
+          }
+        }
+      }
+
+      // Draw players
+      if (state?.players) {
+        for (const player of state.players) {
+          if (!player || !player.alive) continue;
+          
+          // Draw auras
+          if (player.invincible) {
+            ctx.beginPath();
+            ctx.arc(player.x || 0, player.y || 0, PLAYER_RADIUS + 6, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(34, 211, 238, 0.4)';
+            ctx.fill();
+            ctx.strokeStyle = '#22d3ee';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          } else if (player.speed) {
+            ctx.beginPath();
+            ctx.arc(player.x || 0, player.y || 0, PLAYER_RADIUS + 4, 0, Math.PI * 2);
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 3;
+            ctx.setLineDash([5, 5]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          ctx.fillStyle = player.color || '#000';
+          ctx.beginPath();
+          ctx.arc(player.x || 0, player.y || 0, PLAYER_RADIUS, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          // Draw name
+          ctx.fillStyle = '#000';
+          ctx.font = 'bold 14px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(player.name || '', player.x || 0, (player.y || 0) - 25);
+        }
+      }
+
+      ctx.restore();
+    };
+
+    render();
+
+    return () => {
+      cancelAnimationFrame(animationFrameId);
+    };
+  }, []);
+
+  const handleJoin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (name.trim() && socket) {
+      socket.emit('join', name);
+      setJoined(true);
+      setDead(false);
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="relative w-full h-screen overflow-hidden bg-gray-100">
+      <canvas ref={canvasRef} className="block w-full h-full" />
+      
+      {/* UI Overlay */}
+      <div className="absolute top-0 left-0 w-full h-full pointer-events-none">
+        
+        {/* Admin Login Button */}
+        <button 
+          onClick={() => setShowAdminModal(true)} 
+          className="absolute top-4 left-4 text-xs font-bold text-gray-400 hover:text-gray-800 pointer-events-auto transition-colors bg-white/50 px-2 py-1 rounded"
+        >
+          Admin
+        </button>
+
+        {/* Admin Modal */}
+        {showAdminModal && !isAdmin && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/50 backdrop-blur-sm pointer-events-auto z-50">
+            <div className="bg-white p-6 rounded-xl shadow-2xl max-w-sm w-full">
+              <h2 className="text-xl font-bold mb-4 text-gray-900">Admin Login</h2>
+              <input 
+                type="password" 
+                placeholder="Password"
+                value={adminPass} 
+                onChange={e => setAdminPass(e.target.value)} 
+                className="border border-gray-300 p-3 mb-4 w-full rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" 
+              />
+              <div className="flex gap-2">
+                <button 
+                  onClick={() => socket?.emit('admin:login', adminPass)} 
+                  className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-bold w-full transition-colors"
+                >
+                  Login
+                </button>
+                <button 
+                  onClick={() => setShowAdminModal(false)} 
+                  className="bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded-lg font-bold w-full transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Controls */}
+        {isAdmin && (
+          <div className="absolute bottom-4 left-4 bg-white/90 backdrop-blur p-4 rounded-xl shadow-lg pointer-events-auto border border-gray-200 z-50">
+            <h3 className="font-bold mb-3 text-gray-800 border-b pb-1">Admin Controls</h3>
+            <div className="flex flex-col gap-2">
+              <button 
+                onClick={() => socket?.emit('admin:start')} 
+                className="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded-lg font-bold transition-colors"
+              >
+                Start Game
+              </button>
+              <button 
+                onClick={() => socket?.emit('admin:reset')} 
+                className="bg-red-500 hover:bg-red-600 text-white px-4 py-2 rounded-lg font-bold transition-colors"
+              >
+                Reset to Lobby
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Waiting Overlay */}
+        {gameState?.status === 'waiting' && joined && !dead && (
+          <div className="absolute top-20 left-1/2 transform -translate-x-1/2 bg-yellow-400 text-yellow-900 px-8 py-3 rounded-full font-bold shadow-lg pointer-events-auto animate-pulse text-lg border-2 border-yellow-500">
+            Waiting for admin to start the game...
+          </div>
+        )}
+
+        {/* Countdown Overlay */}
+        {gameState?.status === 'countdown' && joined && !dead && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-50">
+            <div className="text-[15rem] font-black text-white drop-shadow-[0_0_40px_rgba(255,0,0,0.8)] animate-pulse">
+              {gameState.countdownLeft > 0 ? gameState.countdownLeft : 'GO!'}
+            </div>
+          </div>
+        )}
+        
+        {/* Timer */}
+        {gameState && gameState.status === 'playing' && (
+          <div className="absolute top-4 left-1/2 transform -translate-x-1/2 bg-white/90 backdrop-blur px-6 py-2 rounded-full shadow-lg border border-gray-200 pointer-events-auto font-mono text-3xl font-black text-gray-800 z-40 flex flex-col items-center">
+            <div>{Math.floor((gameState.elapsedTime || 0) / 60).toString().padStart(2, '0')}:{((gameState.elapsedTime || 0) % 60).toString().padStart(2, '0')}</div>
+            <div className="text-xs text-red-500 font-bold uppercase tracking-widest mt-1">
+              {gameState.elapsedTime > 180 ? 'Snake is enraged!' : 'Survival Time'}
+            </div>
+          </div>
+        )}
+        
+        {/* Leaderboard */}
+        {gameState && gameState.leaderboard && (
+          <div className="absolute top-4 right-4 bg-white/80 backdrop-blur p-4 rounded-xl shadow-lg border border-gray-200 pointer-events-auto min-w-[200px]">
+            <h2 className="text-lg font-bold mb-2 text-gray-800 border-b pb-1">Leaderboard</h2>
+            <ul className="space-y-1">
+              {gameState.leaderboard.map((p: any, i: number) => (
+                <li key={i} className="flex justify-between text-sm">
+                  <span className={`font-medium ${!p?.alive ? 'line-through text-gray-400' : 'text-gray-700'}`}>
+                    {i + 1}. {p?.name || 'Unknown'}
+                  </span>
+                  <span className="text-gray-600 font-mono">{p?.score || 0}s</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Join Screen */}
+        {!joined && !dead && !spectating && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/40 backdrop-blur-sm pointer-events-auto">
+            <div className="bg-white p-8 rounded-2xl shadow-2xl max-w-md w-full text-center">
+              <h1 className="text-4xl font-black text-gray-900 mb-2 tracking-tight">SNAKE SURVIVAL</h1>
+              <p className="text-gray-600 mb-4">Use Arrow Keys or WASD to move.<br/>Avoid the giant snake! It grows every second.</p>
+              
+              <div className="bg-gray-50 rounded-xl p-4 mb-6 text-left text-sm border border-gray-200">
+                <p className="font-bold text-gray-800 mb-2">Power-ups:</p>
+                <ul className="space-y-2">
+                  <li className="flex items-center gap-2"><span className="w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center text-white font-bold">⚡</span> <span className="text-gray-600"><strong>Speed Boost:</strong> Move faster for 5s</span></li>
+                  <li className="flex items-center gap-2"><span className="w-6 h-6 rounded-full bg-cyan-400 flex items-center justify-center text-white font-bold">🛡️</span> <span className="text-gray-600"><strong>Invincibility:</strong> Immune to snake for 5s</span></li>
+                  <li className="flex items-center gap-2"><span className="w-6 h-6 rounded-full bg-purple-400 flex items-center justify-center text-white font-bold">🐌</span> <span className="text-gray-600"><strong>Slow Snake:</strong> Slows snake for everyone for 5s</span></li>
+                </ul>
+              </div>
+
+              <form onSubmit={handleJoin} className="space-y-4">
+                <input
+                  type="text"
+                  placeholder="Enter your name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  maxLength={15}
+                  className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-red-500 focus:border-red-500 outline-none transition-all text-lg"
+                  required
+                />
+                <div className="flex gap-4">
+                  <button
+                    type="submit"
+                    className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-4 rounded-lg transition-colors text-lg"
+                  >
+                    Join Game
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpectating(true)}
+                    className="w-full bg-gray-200 hover:bg-gray-300 text-gray-900 font-bold py-3 px-4 rounded-lg transition-colors text-lg"
+                  >
+                    Spectate
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Death Screen */}
+        {dead && !spectating && (
+          <div className="absolute inset-0 flex items-center justify-center bg-red-900/80 backdrop-blur-md pointer-events-auto">
+            <div className="bg-white p-8 rounded-2xl shadow-2xl max-w-md w-full text-center">
+              <h1 className="text-5xl font-black text-red-600 mb-2 tracking-tight">YOU DIED</h1>
+              <p className="text-gray-600 mb-6 text-lg">The snake got you.</p>
+              
+              <div className="bg-gray-100 rounded-xl p-4 mb-6">
+                <p className="text-sm text-gray-500 uppercase tracking-wider font-bold">Survival Time</p>
+                <p className="text-4xl font-mono font-black text-gray-900">{score}s</p>
+              </div>
+              
+              <div className="flex gap-4">
+                <button
+                  onClick={() => { setDead(false); setSpectating(false); }}
+                  className="w-full bg-gray-900 hover:bg-black text-white font-bold py-3 px-4 rounded-lg transition-colors text-lg"
+                >
+                  Play Again
+                </button>
+                <button
+                  onClick={() => setSpectating(true)}
+                  className="w-full bg-gray-200 hover:bg-gray-300 text-gray-900 font-bold py-3 px-4 rounded-lg transition-colors text-lg"
+                >
+                  Spectate
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Spectator UI */}
+        {spectating && (
+          <div className="absolute bottom-8 left-1/2 transform -translate-x-1/2 bg-black/80 text-white px-6 py-3 rounded-full flex items-center gap-6 pointer-events-auto backdrop-blur-md shadow-2xl border border-white/10">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
+              <span className="font-bold tracking-widest text-sm text-gray-300">SPECTATING</span>
+            </div>
+            <button
+              onClick={() => { setSpectating(false); setDead(false); }}
+              className="bg-white text-black px-5 py-2 rounded-full font-bold text-sm hover:bg-gray-200 transition-colors"
+            >
+              Join Game
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
