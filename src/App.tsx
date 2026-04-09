@@ -5,7 +5,7 @@ const MAP_WIDTH = 1200;
 const MAP_HEIGHT = 1200;
 const PLAYER_RADIUS = 15;
 const SNAKE_RADIUS = 20;
-const UI_STATE_INTERVAL_MS = 100;
+const UI_STATE_INTERVAL_MS = 33;
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
