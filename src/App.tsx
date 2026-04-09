@@ -363,9 +363,8 @@ export default function App() {
       ctx.fillStyle = '#f0f0f0';
       ctx.fillRect(0, 0, width, height);
 
-      if (!state || !currentSocket) return;
-
-      const renderedPlayers = (state.players ?? []).map((player) => {
+      const renderedPlayers = currentSocket && state
+        ? (state.players ?? []).map((player) => {
         if (player.id === currentSocket.id && player.alive) {
           const predictedSelf = predictedSelfRef.current ?? { x: player.x, y: player.y };
           predictedSelfRef.current = predictedSelf;
@@ -402,9 +401,10 @@ export default function App() {
           x: smoothedPosition.x,
           y: smoothedPosition.y,
         };
-      });
+      })
+        : [];
 
-      const snakeTargetBody = state.snake?.body ?? [];
+      const snakeTargetBody = state?.snake?.body ?? [];
       if (snakeTargetBody.length === 0) {
         smoothedSnakeRef.current = [];
       } else {
@@ -420,7 +420,7 @@ export default function App() {
       const renderedSnakeBody = smoothedSnakeRef.current;
 
       // Find our player to center camera
-      const me = renderedPlayers.find((player) => player.id === currentSocket.id);
+      const me = currentSocket ? renderedPlayers.find((player) => player.id === currentSocket.id) : undefined;
       let camX = MAP_WIDTH / 2;
       let camY = MAP_HEIGHT / 2;
       
@@ -704,7 +704,7 @@ export default function App() {
 
         {/* Join Screen */}
         {!joined && !dead && !spectating && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/40 backdrop-blur-sm pointer-events-auto">
+          <div className="absolute inset-0 flex items-center justify-center bg-black/15 pointer-events-auto">
             <div className="bg-white p-8 rounded-2xl shadow-2xl max-w-md w-full text-center">
               <h1 className="text-4xl font-black text-gray-900 mb-2 tracking-tight">SNAKE SURVIVAL</h1>
               <p className="text-gray-600 mb-4">Use Arrow Keys or WASD to move.<br/>Avoid the giant snake! It grows every second.</p>
